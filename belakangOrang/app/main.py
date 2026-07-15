@@ -1,0 +1,40 @@
+from fastapi import FastAPI, Request
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
+
+from app.core.config import settings
+from app.routers import assets, auth, chatbot, dashboard, reports, users
+
+app = FastAPI(
+    title="Telventory Systems API",
+    description="Backend FastAPI untuk sistem inventory IT Telventory Systems.",
+    version="1.0.0",
+)
+
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=settings.cors_origin_list,
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
+
+
+@app.exception_handler(Exception)
+async def unhandled_exception_handler(request: Request, exc: Exception):
+    # Fallback terakhir supaya error tak terduga tetap balas JSON rapi
+    # (mirip catch-all try/except di server/index.js versi Node).
+    return JSONResponse(status_code=500, content={"message": "Internal server error."})
+
+
+@app.get("/api/health", tags=["health"])
+async def health():
+    return {"ok": True}
+
+
+app.include_router(auth.router, prefix="/api")
+app.include_router(users.router, prefix="/api")
+app.include_router(assets.router, prefix="/api")
+app.include_router(dashboard.router, prefix="/api")
+app.include_router(chatbot.router, prefix="/api")
+app.include_router(reports.router, prefix="/api")

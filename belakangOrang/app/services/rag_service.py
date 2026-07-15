@@ -1,0 +1,241 @@
+"""
+services/rag_service.py
+------------------------------------------------------------------
+Lapisan RAG (Retrieval-Augmented Generation) buat Tel AI.
+
+PERBAIKAN (lihat catatan lama di git history kalau penasaran): versi
+sebelumnya mengasumsikan tabel `asset_embeddings` terpisah + package
+`sentence_transformers` untuk generate embedding — DUA-DUANYA TIDAK
+ADA di project ini (tabelnya tidak pernah dibuat di scripts/schema.sql,
+dan package-nya tidak ada di requirements.txt), jadi selalu error
+setiap kali endpoint /tel-ai/* dipanggil.
+
+Versi ini konsisten dengan yang BENERAN ada di database & requirements:
+  - Embedding disimpan PER BARIS di kolom master_assets.embedding
+    (vector(384), lihat scripts/schema.sql).
+  - Dibuat lewat app/services/embedding_service.py, yang pakai
+    `fastembed` (model lokal, gratis, sudah ada di requirements.txt).
+  - Dicari lewat fungsi RPC `match_asset_embeddings` (juga di
+    scripts/schema.sql), yang query langsung ke master_assets.
+
+Generation jawabannya pakai Groq (settings.groq_api_key / groq_model).
+------------------------------------------------------------------
+"""
+import asyncio
+import uuid
+
+from app.core.config import settings
+from app.core.supabase_client import get_supabase
+from app.services.embedding_service import embed_text
+from app.utils.masking import mask_payload, mask_text
+from app.utils.resources import RESOURCE_LABELS, resource_from_table_location
+
+MATCH_COUNT = 6
+MATCH_THRESHOLD = 0.2
+
+STARTER_SUGGESTIONS = [
+    "How many total assets are registered?",
+    "Which assets are currently broken?",
+    "How many SSDs are in stock right now?",
+    "Show me assets used by the IT department.",
+]
+
+SYSTEM_PROMPT = (
+    "You are Tel AI, the assistant embedded in Telventory Systems, an IT asset "
+    "inventory app for PT Tanjungenim Lestari Pulp and Paper. Answer questions "
+    "about IT assets (PCs, RAM, SSD/HDD, peripherals, network devices, etc.) "
+    "using ONLY the inventory context provided below. If the context doesn't "
+    "contain enough information to answer, say so honestly instead of "
+    "guessing. Keep answers concise and specific to the data given. Some "
+    "details in the context may appear as [REDACTED] placeholders (personal "
+    "data already masked for privacy) — that's expected, just answer around "
+    "them."
+)
+
+
+def _get_employee_names() -> list[str]:
+    """Nama-nama karyawan dari tabel `users`, dipakai buat mask nama dari
+    konteks/percakapan sebelum menyentuh Groq (lihat app/utils/masking.py)."""
+    try:
+        supabase = get_supabase()
+        res = supabase.table("users").select("full_name").execute()
+        return [r["full_name"] for r in (res.data or []) if r.get("full_name")]
+    except Exception:
+        return []
+
+
+def _aggregate_summary() -> str:
+    """Ringkasan cepat & selalu akurat (total unit, breakdown per kategori,
+    status rusak/in use) — dihitung langsung dari master_assets, TIDAK
+    tergantung embedding sama sekali. Ini yang menjawab pertanyaan model
+    "berapa total aset" dengan pasti benar, bukan tebakan dari similarity
+    search (yang lebih cocok untuk pertanyaan spesifik/detail)."""
+    supabase = get_supabase()
+    rows = (
+        supabase.table("master_assets")
+        .select("category, sub_category, sub_sub, action, condition")
+        .execute()
+        .data
+        or []
+    )
+
+    total = len(rows)
+    buckets: dict[str, int] = {}
+    broken = 0
+    in_use = 0
+    for row in rows:
+        resource = resource_from_table_location(
+            row.get("category"), row.get("sub_category"), row.get("sub_sub")
+        )
+        label = RESOURCE_LABELS.get(resource, resource or "Other")
+        buckets[label] = buckets.get(label, 0) + 1
+
+        action = (row.get("action") or "").upper()
+        condition = (row.get("condition") or "").upper()
+        if action == "BROKEN" or condition in ("BROKEN", "BAD", "VERY BAD"):
+            broken += 1
+        if action == "IN USE":
+            in_use += 1
+
+    lines = [f"Total registered assets: {total} unit(s)."]
+    if buckets:
+        breakdown = ", ".join(f"{label}: {count}" for label, count in sorted(buckets.items()))
+        lines.append(f"Breakdown by category: {breakdown}.")
+    lines.append(f"Currently in use: {in_use}. Broken/problematic: {broken}.")
+    return " ".join(lines)
+
+
+def retrieve_context(query: str, k: int = MATCH_COUNT) -> list[str]:
+    """Cari k baris master_assets paling relevan dengan pertanyaan user
+    lewat vector similarity search (RPC match_asset_embeddings). Kalau
+    belum ada satu pun baris yang punya embedding (mis. backfill belum
+    pernah dijalankan), ini balikin list kosong — bukan error — supaya
+    handle_chat() tetap bisa jawab pakai _aggregate_summary() saja."""
+    supabase = get_supabase()
+    query_embedding = embed_text(query)
+
+    res = supabase.rpc(
+        "match_asset_embeddings",
+        {
+            "query_embedding": query_embedding,
+            "match_threshold": MATCH_THRESHOLD,
+            "match_count": k,
+        },
+    ).execute()
+
+    return [row["description"] for row in (res.data or []) if row.get("description")]
+
+
+def get_suggestions() -> list[str]:
+    return STARTER_SUGGESTIONS
+
+
+def rebuild_index_safe(batch_size: int = 25) -> None:
+    """Dipanggil dari app/routers/assets.py setelah create/update/delete/
+    bulk-import/bulk-restock. TIDAK menerima parameter baris spesifik (API
+    lama), jadi sebagai gantinya: embed batch kecil baris master_assets
+    yang masih belum punya embedding sama sekali (termasuk baris yang baru
+    saja dibuat/diubah). Best-effort — tidak pernah melempar exception,
+    supaya tidak menggagalkan operasi CRUD asset yang memicunya.
+    Untuk backfill massal data lama, tetap pakai scripts/backfill_embeddings.py."""
+    try:
+        from app.services import embedding_service
+        from app.utils.resources import resource_from_table_location as _resource_from_loc
+
+        supabase = get_supabase()
+        rows = (
+            supabase.table("master_assets")
+            .select("*")
+            .is_("embedding", "null")
+            .limit(batch_size)
+            .execute()
+            .data
+            or []
+        )
+        for row in rows:
+            resource = _resource_from_loc(row.get("category"), row.get("sub_category"), row.get("sub_sub"))
+            embedding = embedding_service.safe_embed_row(resource or "unknown", row)
+            if embedding is not None:
+                supabase.table("master_assets").update({"embedding": embedding}).eq("id", row["id"]).execute()
+    except Exception as exc:  # noqa: BLE001 - best-effort, sengaja "menangkap semua"
+        print(f"[rag_service] Gagal rebuild index (diabaikan, tidak fatal): {exc}")
+
+
+def _call_groq(messages: list[dict]) -> str:
+    if not settings.groq_api_key:
+        raise RuntimeError("Tel AI is not configured yet (missing GROQ_API_KEY).")
+
+    from groq import Groq
+
+    client = Groq(api_key=settings.groq_api_key)
+    completion = client.chat.completions.create(
+        model=settings.groq_model,
+        messages=messages,
+        temperature=0.3,
+        max_tokens=800,
+    )
+    return completion.choices[0].message.content or ""
+
+
+def _save_message(conversation_id: str, user_id: int, role: str, content: str) -> None:
+    try:
+        supabase = get_supabase()
+        supabase.table("tel_ai_messages").insert(
+            {
+                "conversation_id": conversation_id,
+                "user_id": user_id,
+                "role": role,
+                "content": content,
+            }
+        ).execute()
+    except Exception as exc:  # noqa: BLE001 - best-effort, jangan gagalkan chat
+        print(f"[rag_service] Gagal simpan riwayat chat (diabaikan): {exc}")
+
+
+async def handle_chat(
+    *, message: str, conversation_id: str | None, history: list[dict], user_id: int
+) -> dict:
+    conversation_id = conversation_id or uuid.uuid4().hex
+    employee_names = _get_employee_names()
+
+    def _build_and_call() -> str:
+        # 1) Konteks: ringkasan agregat (selalu ada & akurat) + hasil
+        #    similarity search (detail spesifik, best-effort).
+        summary = _aggregate_summary()
+        try:
+            details = retrieve_context(message)
+        except Exception as exc:  # noqa: BLE001
+            print(f"[rag_service] retrieve_context gagal (diabaikan): {exc}")
+            details = []
+
+        context_text = summary
+        if details:
+            context_text += "\n\nRelevant asset details:\n- " + "\n- ".join(details)
+
+        # 2) Mask SEMUANYA yang bakal dikirim ke Groq (konteks, histori,
+        #    pesan user) sebelum jadi bagian dari prompt.
+        masked_context = mask_text(context_text, employee_names)
+        masked_message = mask_text(message, employee_names)
+        masked_history = mask_payload(
+            [{"role": h.get("role", "user"), "content": h.get("content", "")} for h in history],
+            employee_names,
+        )
+
+        groq_messages = [
+            {"role": "system", "content": f"{SYSTEM_PROMPT}\n\nInventory context:\n{masked_context}"},
+            *masked_history,
+            {"role": "user", "content": masked_message},
+        ]
+
+        reply = _call_groq(groq_messages)
+        # Mask balasan juga, jaga-jaga model "mengulang" sesuatu dari konteks.
+        return mask_text(reply, employee_names)
+
+    # Groq client (dan panggilan Supabase di dalamnya) sinkron/blocking —
+    # jalankan di thread terpisah supaya tidak memblokir event loop FastAPI.
+    reply = await asyncio.to_thread(_build_and_call)
+
+    _save_message(conversation_id, user_id, "user", message)
+    _save_message(conversation_id, user_id, "assistant", reply)
+
+    return {"reply": reply, "conversationId": conversation_id}
