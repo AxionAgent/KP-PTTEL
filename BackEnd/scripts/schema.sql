@@ -23,6 +23,7 @@ CREATE TABLE IF NOT EXISTS users (
     password_hash  TEXT NOT NULL,
     role           TEXT NOT NULL DEFAULT 'Staff',
     status         SMALLINT NOT NULL DEFAULT 0,
+    admin_request_status TEXT DEFAULT NULL, -- NULL | 'pending' | 'approved' | 'declined'
     created_at     TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 

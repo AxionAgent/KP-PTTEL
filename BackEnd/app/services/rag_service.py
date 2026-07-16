@@ -1,26 +1,3 @@
-"""
-services/rag_service.py
-------------------------------------------------------------------
-Lapisan RAG (Retrieval-Augmented Generation) buat Tel AI.
-
-PERBAIKAN (lihat catatan lama di git history kalau penasaran): versi
-sebelumnya mengasumsikan tabel `asset_embeddings` terpisah + package
-`sentence_transformers` untuk generate embedding — DUA-DUANYA TIDAK
-ADA di project ini (tabelnya tidak pernah dibuat di scripts/schema.sql,
-dan package-nya tidak ada di requirements.txt), jadi selalu error
-setiap kali endpoint /tel-ai/* dipanggil.
-
-Versi ini konsisten dengan yang BENERAN ada di database & requirements:
-  - Embedding disimpan PER BARIS di kolom master_assets.embedding
-    (vector(384), lihat scripts/schema.sql).
-  - Dibuat lewat app/services/embedding_service.py, yang pakai
-    `fastembed` (model lokal, gratis, sudah ada di requirements.txt).
-  - Dicari lewat fungsi RPC `match_asset_embeddings` (juga di
-    scripts/schema.sql), yang query langsung ke master_assets.
-
-Generation jawabannya pakai Groq (settings.groq_api_key / groq_model).
-------------------------------------------------------------------
-"""
 import asyncio
 import uuid
 

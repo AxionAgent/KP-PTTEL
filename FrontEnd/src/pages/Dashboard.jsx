@@ -10,9 +10,12 @@ import {
   PackageX,
   PackageMinus,
   Package,
+  UserRoundPlus,
+  Clock3,
 } from "lucide-react";
 import PageHeader from "../components/PageHeader";
 import NotFoundState from "../components/NotFoundState";
+import RequestAdminModal from "../components/RequestAdminModal";
 import { dashboardService } from "../services/dashboardService";
 import { useAuth } from "../context/AuthContext";
 
@@ -47,7 +50,7 @@ function formatTimeAgo(time) {
 }
 
 export default function Dashboard() {
-  const { isAdmin } = useAuth();
+  const { isAdmin, user } = useAuth();
   const [search, setSearch] = useState("");
   const [summaryCards, setSummaryCards] = useState([]);
   const [bars, setBars] = useState([]);
@@ -58,6 +61,7 @@ export default function Dashboard() {
   const [showLowStockModal, setShowLowStockModal] = useState(false);
   const [showExportMenu, setShowExportMenu] = useState(false);
   const [isDownloadingReport, setIsDownloadingReport] = useState(false);
+  const [showRequestAdminModal, setShowRequestAdminModal] = useState(false);
 
   useEffect(() => {
     let isMounted = true;
@@ -168,7 +172,28 @@ export default function Dashboard() {
                 </div>
               ))}
             </div>
-            <div className="dashboard-actions">
+            <div className="dashboard-actions" style={{ gap: "10px" }}>
+            {!isAdmin && (
+              <button
+                type="button"
+                className={`btn-request-admin${
+                  user?.adminRequestStatus === "pending" ? " btn-request-admin--pending" : ""
+                }`}
+                onClick={() => setShowRequestAdminModal(true)}
+                title={
+                  user?.adminRequestStatus === "pending"
+                    ? "Admin access request pending"
+                    : "Request Admin Access"
+                }
+                aria-label="Request Admin Access"
+              >
+                {user?.adminRequestStatus === "pending" ? (
+                  <Clock3 size={18} />
+                ) : (
+                  <UserRoundPlus size={18} />
+                )}
+              </button>
+            )}
             <button
               className="btn-add-dashboard"
               onClick={() => setShowExportMenu(!showExportMenu)}
@@ -385,6 +410,11 @@ export default function Dashboard() {
           </div>
         </div>
       )}
+      <RequestAdminModal
+        open={showRequestAdminModal}
+        onClose={() => setShowRequestAdminModal(false)}
+      />
+
       {showLowStockModal && (
         <div className="dash-modal-overlay" onClick={() => setShowLowStockModal(false)}>
           <div

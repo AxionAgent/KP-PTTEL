@@ -1,6 +1,6 @@
 from fastapi import APIRouter, Depends, HTTPException
 
-from app.core.deps import require_admin
+from app.core.deps import get_current_user, require_admin
 from app.core.security import validate_password_strength
 from app.core.supabase_client import get_supabase
 from app.models.user import PublicUser, UpdateUserRequest
@@ -43,6 +43,99 @@ async def list_pending_users(requester: PublicUser = Depends(require_admin)):
         .execute()
     )
     return {"users": [row_to_public_user(r) for r in res.data]}
+
+
+@router.post("/request-admin")
+async def request_admin_access(requester: PublicUser = Depends(get_current_user)):
+    """Dipanggil oleh akun role 'user' (Guest) dari popup 'Request Admin
+    Access' di Dashboard. Cuma menandai admin_request_status = 'pending',
+    TIDAK langsung mengubah role — perubahan role tetap lewat Admin Portal
+    (approve-admin di bawah)."""
+    if requester.role in ("admin", "superuser"):
+        raise HTTPException(400, "You already have administrator access.")
+    if requester.adminRequestStatus == "pending":
+        raise HTTPException(409, "You already have a pending admin access request.")
+
+    supabase = get_supabase()
+    supabase.table("users").update({"admin_request_status": "pending"}).eq(
+        "id", requester.id
+    ).execute()
+
+    log_activity(
+        type="Created",
+        title="Admin access requested",
+        description=f"{requester.name} requested administrator access",
+        user_name=requester.name,
+    )
+    return {"adminRequestStatus": "pending"}
+
+
+@router.get("/admin-requests")
+async def list_admin_requests(requester: PublicUser = Depends(require_admin)):
+    supabase = get_supabase()
+    res = (
+        supabase.table("users")
+        .select("*")
+        .eq("admin_request_status", "pending")
+        .order("id", desc=False)
+        .execute()
+    )
+    return {"users": [row_to_public_user(r) for r in res.data]}
+
+
+@router.post("/{user_id}/approve-admin")
+async def approve_admin_request(user_id: int, requester: PublicUser = Depends(require_admin)):
+    supabase = get_supabase()
+    existing = (
+        supabase.table("users")
+        .select("*")
+        .eq("id", user_id)
+        .eq("admin_request_status", "pending")
+        .limit(1)
+        .execute()
+    )
+    if not existing.data:
+        raise HTTPException(404, "Admin access request not found.")
+
+    supabase.table("users").update(
+        {"role": api_role_to_db("admin"), "admin_request_status": "approved"}
+    ).eq("id", user_id).execute()
+    updated = supabase.table("users").select("*").eq("id", user_id).limit(1).execute()
+
+    log_activity(
+        type="Updated",
+        title="Admin access approved",
+        description=f"{requester.name} approved {existing.data[0]['full_name']}'s admin access request",
+        user_name=requester.name,
+    )
+    return {"user": row_to_public_user(updated.data[0])}
+
+
+@router.post("/{user_id}/decline-admin")
+async def decline_admin_request(user_id: int, requester: PublicUser = Depends(require_admin)):
+    supabase = get_supabase()
+    existing = (
+        supabase.table("users")
+        .select("*")
+        .eq("id", user_id)
+        .eq("admin_request_status", "pending")
+        .limit(1)
+        .execute()
+    )
+    if not existing.data:
+        raise HTTPException(404, "Admin access request not found.")
+
+    supabase.table("users").update({"admin_request_status": "declined"}).eq(
+        "id", user_id
+    ).execute()
+
+    log_activity(
+        type="Updated",
+        title="Admin access declined",
+        description=f"{requester.name} declined {existing.data[0]['full_name']}'s admin access request",
+        user_name=requester.name,
+    )
+    return {"success": True}
 
 
 @router.post("/{user_id}/approve")
@@ -114,15 +207,25 @@ async def update_user(user_id: int, body: UpdateUserRequest, requester: PublicUs
     if requester.role == "admin" and target.role == "superuser":
         raise HTTPException(403, "Admins cannot modify a Superuser account.")
 
-    # Perubahan ROLE (user <-> admin <-> superuser) HANYA boleh
-    # dilakukan Superuser. Admin biasa sama sekali tidak boleh mengubah
-    # role siapa pun, termasuk mempromosikan user jadi admin.
+    # Perubahan ROLE: Admin & Superuser sama-sama boleh toggle role
+    # antara "user" <-> "admin". Tapi cuma Superuser yang boleh
+    # memberikan/mencabut role "superuser" — dan target yang sudah
+    # Superuser sama sekali tidak bisa disentuh Admin (sudah ditolak di
+    # atas), jadi baris ini jaga-jaga tambahan saja.
     if body.role and body.role != target.role:
-        if requester.role != "superuser":
-            raise HTTPException(403, "Only a Superuser can change a user's role.")
+        if requester.role not in ("superuser", "admin"):
+            raise HTTPException(403, "You are not allowed to change a user's role.")
 
-        # Superuser tidak boleh mengunci diri sendiri keluar dengan
-        # mengubah role akun sendiri lewat endpoint ini.
+        if (body.role == "superuser" or target.role == "superuser") and requester.role != "superuser":
+            raise HTTPException(403, "Only a Superuser can grant or change the Superuser role.")
+
+        # Admin tidak boleh mengubah role sesama Admin (cuma Superuser
+        # yang boleh menaikkan/menurunkan role akun Admin lain).
+        if requester.role == "admin" and target.role == "admin":
+            raise HTTPException(403, "Admins cannot change another Admin's role.")
+
+        # Nobody can change their own role via this endpoint (avoids
+        # accidental self-lockout, applies to Admin too, not just Superuser).
         if target.id == requester.id:
             raise HTTPException(400, "You cannot change your own role.")
 
@@ -193,6 +296,8 @@ async def delete_user(user_id: int, requester: PublicUser = Depends(require_admi
     target = row_to_public_user(existing.data[0])
     if requester.role == "admin" and target.role == "superuser":
         raise HTTPException(403, "Admins cannot delete a Superuser account.")
+    if requester.role == "admin" and target.role == "admin":
+        raise HTTPException(403, "Admins cannot delete another Admin account.")
 
     supabase.table("users").delete().eq("id", user_id).execute()
     auth_uid = existing.data[0].get("auth_uid")

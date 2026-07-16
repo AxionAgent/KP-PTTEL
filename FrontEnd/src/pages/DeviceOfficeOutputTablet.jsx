@@ -207,7 +207,7 @@ export default function DeviceOfficeOutputTablet() {
                     <th>Condition</th>
                     <th>Last Check</th>
                     <th>Status</th>
-                    {isAdmin && <th>Action</th>}
+                    <th>Action</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -229,21 +229,23 @@ export default function DeviceOfficeOutputTablet() {
                           {statusBadge(a.action).label}
                         </span>
                       </td>
-                      {isAdmin && (
                       <td>
                         <div className="tablet-action-group">
                           <button className="btn-view" onClick={() => setViewTarget(a)}>
                             <Eye size={16} />
                           </button>
-                          <button className="btn-edit" onClick={() => openEdit(a)}>
-                            <Pencil size={16} />
-                          </button>
-                          <button className="btn-delete" onClick={() => setDeleteTarget(a)}>
-                            <Trash2 size={16} />
-                          </button>
+                          {isAdmin && (
+                            <>
+                            <button className="btn-edit" onClick={() => openEdit(a)}>
+                              <Pencil size={16} />
+                            </button>
+                            <button className="btn-delete" onClick={() => setDeleteTarget(a)}>
+                              <Trash2 size={16} />
+                            </button>
+                            </>
+                          )}
                         </div>
                       </td>
-                      )}
                     </tr>
                   ))}
                 </tbody>

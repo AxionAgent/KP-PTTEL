@@ -1,7 +1,7 @@
 import React, { useState, useEffect } from "react";
 import "../styles/admin.css";
 import "../styles/animations.css";
-import { Pencil, TriangleAlert, UserSquare2, Search, UserMinus, X } from "lucide-react";
+import { Pencil, TriangleAlert, UserSquare2, Search, UserMinus, X, ShieldCheck } from "lucide-react";
 import { useAuth } from "../context/AuthContext";
 import { apiClient } from "../services/apiClient";
 import ConfirmDeleteModal from "../components/ConfirmDeleteModal";
@@ -17,13 +17,14 @@ const EMPTY_FORM = {
 export default function UserAccessManagement() {
   const { user: loggedInUser } = useAuth();
   const currentUser = loggedInUser || { name: "Guest", email: "", role: "user" };
-  const isSuperuser = currentUser.role === "superuser";
 
   const [pendingRequests, setPendingRequests] = useState([]);
+  const [adminRequests, setAdminRequests] = useState([]);
   const [users, setUsers] = useState([]);
   const [loading, setLoading] = useState(true);
   const [searchTerm, setSearchTerm] = useState("");
   const [pendingActionId, setPendingActionId] = useState(null);
+  const [adminActionId, setAdminActionId] = useState(null);
 
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [editingUserId, setEditingUserId] = useState(null);
@@ -32,18 +33,29 @@ export default function UserAccessManagement() {
   const [isSaving, setIsSaving] = useState(false);
   const [error, setError] = useState("");
 
+  // Admin & Superuser sama-sama boleh ubah role user<->admin lewat dropdown
+  // ini (opsi "Superuser" memang tidak pernah ditawarkan di sini, jadi aman).
+  // TAPI Admin tidak boleh mengubah role sesama Admin — dihitung ulang
+  // tiap kali target yang sedang diedit (editingUserRole) berubah.
+  const canChangeRole =
+    (currentUser.role === "admin" || currentUser.role === "superuser") &&
+    !(currentUser.role === "admin" && editingUserRole === "admin");
+
+
   const [deleteTarget, setDeleteTarget] = useState(null);
   const [isDeleting, setIsDeleting] = useState(false);
 
   async function loadAll() {
     setLoading(true);
     try {
-      const [{ users: approved }, { users: pending }] = await Promise.all([
+      const [{ users: approved }, { users: pending }, { users: adminReqs }] = await Promise.all([
         apiClient.get("/users"),
         apiClient.get("/users/pending"),
+        apiClient.get("/users/admin-requests"),
       ]);
       setUsers(approved);
       setPendingRequests(pending);
+      setAdminRequests(adminReqs);
     } catch (err) {
       setError(err.message || "Failed to load users.");
     } finally {
@@ -85,6 +97,31 @@ export default function UserAccessManagement() {
       alert(err.message || "Failed to decline this request.");
     } finally {
       setPendingActionId(null);
+    }
+  }
+
+  async function handleApproveAdmin(id) {
+    setAdminActionId(id);
+    try {
+      const { user: promotedUser } = await apiClient.post(`/users/${id}/approve-admin`);
+      setUsers((prev) => prev.map((u) => (u.id === promotedUser.id ? promotedUser : u)));
+      setAdminRequests((prev) => prev.filter((req) => req.id !== id));
+    } catch (err) {
+      alert(err.message || "Failed to approve this admin access request.");
+    } finally {
+      setAdminActionId(null);
+    }
+  }
+
+  async function handleDeclineAdmin(id) {
+    setAdminActionId(id);
+    try {
+      await apiClient.post(`/users/${id}/decline-admin`);
+      setAdminRequests((prev) => prev.filter((req) => req.id !== id));
+    } catch (err) {
+      alert(err.message || "Failed to decline this admin access request.");
+    } finally {
+      setAdminActionId(null);
     }
   }
 
@@ -141,10 +178,10 @@ export default function UserAccessManagement() {
         employeeId: form.employeeId,
         email: form.email,
       };
-      // Kirim `role` cuma kalau memang berubah DAN yang login Superuser —
-      // Admin biasa tidak boleh mengubah role siapa pun (backend akan
-      // menolak 403 kalau tetap dikirim & berbeda dari role asli).
-      if (isSuperuser && form.role !== editingUserRole) {
+      // Kirim `role` cuma kalau memang berubah DAN yang login boleh ubah
+      // role (Admin atau Superuser) — dropdown-nya sendiri cuma nawarin
+      // "user"/"admin", jadi Admin nggak akan pernah bisa kirim "superuser".
+      if (canChangeRole && form.role !== editingUserRole) {
         payload.role = form.role;
       }
 
@@ -182,6 +219,7 @@ export default function UserAccessManagement() {
     if (targetUser.id === currentUser.id) return false;
     if (targetUser.role === "superuser") return false;
     if (currentUser.role === "admin" && targetUser.role === "superuser") return false;
+    if (currentUser.role === "admin" && targetUser.role === "admin") return false;
     return true;
   }
 
@@ -227,7 +265,7 @@ export default function UserAccessManagement() {
       <section className="uam-panel stagger-item">
         <h2 className="uam-panel-title">
           <TriangleAlert size={20} />
-          Pending Account Request
+          Pending Account Requests
         </h2>
 
         <div className="uam-table-wrap">
@@ -278,6 +316,73 @@ export default function UserAccessManagement() {
                           className="uam-btn uam-btn--reject"
                           onClick={() => handleReject(req.id)}
                           disabled={pendingActionId === req.id}
+                        >
+                          REJECT
+                        </button>
+                      </div>
+                    </td>
+                  </tr>
+                ))
+              )}
+            </tbody>
+          </table>
+        </div>
+      </section>
+
+      <section className="uam-panel stagger-item">
+        <h2 className="uam-panel-title">
+          <ShieldCheck size={20} />
+          Admin Access Requests
+        </h2>
+
+        <div className="uam-table-wrap">
+          <table className="uam-table">
+            <thead>
+              <tr>
+                <th className="uam-col-no">No</th>
+                <th>Name</th>
+                <th>Departement</th>
+                <th>Email</th>
+                <th>Employe ID</th>
+                <th>Action</th>
+              </tr>
+            </thead>
+            <tbody>
+              {loading ? (
+                <tr>
+                  <td colSpan={6} className="uam-empty-row">
+                    Loading...
+                  </td>
+                </tr>
+              ) : adminRequests.length === 0 ? (
+                <tr>
+                  <td colSpan={6} className="uam-empty-row">
+                    No pending admin access requests.
+                  </td>
+                </tr>
+              ) : (
+                adminRequests.map((req, idx) => (
+                  <tr key={req.id}>
+                    <td className="uam-col-no">{idx + 1}.</td>
+                    <td>{req.name}</td>
+                    <td>{req.department || "-"}</td>
+                    <td>{req.email}</td>
+                    <td>{req.employeeId || "-"}</td>
+                    <td>
+                      <div className="uam-action-buttons">
+                        <button
+                          type="button"
+                          className="uam-btn uam-btn--approve"
+                          onClick={() => handleApproveAdmin(req.id)}
+                          disabled={adminActionId === req.id}
+                        >
+                          APPROVE
+                        </button>
+                        <button
+                          type="button"
+                          className="uam-btn uam-btn--reject"
+                          onClick={() => handleDeclineAdmin(req.id)}
+                          disabled={adminActionId === req.id}
                         >
                           REJECT
                         </button>
@@ -449,17 +554,21 @@ export default function UserAccessManagement() {
                   id="role"
                   value={form.role}
                   onChange={(e) => handleFormChange("role", e.target.value)}
-                  // Cuma Superuser yang boleh ubah role (backend menolak kalau
-                  // bukan), dan tidak seorang pun boleh ubah role diri sendiri.
-                  disabled={!isSuperuser || editingUserId === currentUser.id}
+                  // Admin & Superuser boleh ubah role di sini (kecuali Admin
+                  // mengedit sesama Admin); tidak seorang pun boleh ubah
+                  // role akun dirinya sendiri.
+                  disabled={!canChangeRole || editingUserId === currentUser.id}
                 >
                   <option value="user">User (Read-only)</option>
                   <option value="admin">Admin (Full Access)</option>
                 </select>
-                {!isSuperuser && (
-                  <span className="field-hint">Only a Superuser can change roles.</span>
+                {!canChangeRole && currentUser.role === "admin" && editingUserRole === "admin" && (
+                  <span className="field-hint">Only a Superuser can change another Admin's role.</span>
                 )}
-                {isSuperuser && editingUserId === currentUser.id && (
+                {!canChangeRole && currentUser.role !== "admin" && (
+                  <span className="field-hint">Only an Admin or Superuser can change roles.</span>
+                )}
+                {canChangeRole && editingUserId === currentUser.id && (
                   <span className="field-hint">You cannot change your own role.</span>
                 )}
               </div>

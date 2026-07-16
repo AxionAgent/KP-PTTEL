@@ -236,7 +236,7 @@ export default function NetworkDongleWiFi() {
                     <th>Condition</th>
                     <th>Last Check</th>
                     <th>Status</th>
-                    {isAdmin && <th>Action</th>}
+                    <th>Action</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -260,25 +260,27 @@ export default function NetworkDongleWiFi() {
                           {statusBadge(a.action).label}
                         </span>
                       </td>
-                      {isAdmin && (
                       <td>
                         <div className="ndw-action-group">
                           <button className="btn-view" onClick={() => setViewTarget(a)} title="View">
                             <Eye size={16} />
                           </button>
-                          <button className="btn-edit" onClick={() => openEditModal(a)} title="Edit">
-                            <Pencil size={16} />
-                          </button>
-                          <button
-                            className="btn-delete"
-                            onClick={() => setDeleteTarget(a)}
-                            title="Delete"
-                          >
-                            <Trash2 size={16} />
-                          </button>
+                          {isAdmin && (
+                            <>
+                            <button className="btn-edit" onClick={() => openEditModal(a)} title="Edit">
+                              <Pencil size={16} />
+                            </button>
+                            <button
+                              className="btn-delete"
+                              onClick={() => setDeleteTarget(a)}
+                              title="Delete"
+                            >
+                              <Trash2 size={16} />
+                            </button>
+                            </>
+                          )}
                         </div>
                       </td>
-                      )}
                     </tr>
                   ))}
                 </tbody>

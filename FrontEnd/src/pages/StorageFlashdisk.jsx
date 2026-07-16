@@ -197,7 +197,7 @@ export default function StorageFlashdisk() {
                     <th>Condition</th>
                     <th>Last Check</th>
                     <th>Status</th>
-                    {isAdmin && <th>Action</th>}
+                    <th>Action</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -219,21 +219,23 @@ export default function StorageFlashdisk() {
                           {statusBadge(item.action).label}
                         </span>
                       </td>
-                      {isAdmin && (
                       <td>
                         <div className="fd-action-group">
                           <button className="btn-view" onClick={() => setViewTarget(item)}>
                             <Eye size={18} />
                           </button>
-                          <button className="btn-edit" onClick={() => openEditModal(item)}>
-                            <Pencil size={18} />
-                          </button>
-                          <button className="btn-delete" onClick={() => setDeleteTarget(item)}>
-                            <Trash2 size={18} />
-                          </button>
+                          {isAdmin && (
+                            <>
+                            <button className="btn-edit" onClick={() => openEditModal(item)}>
+                              <Pencil size={18} />
+                            </button>
+                            <button className="btn-delete" onClick={() => setDeleteTarget(item)}>
+                              <Trash2 size={18} />
+                            </button>
+                            </>
+                          )}
                         </div>
                       </td>
-                      )}
                     </tr>
                   ))}
                 </tbody>

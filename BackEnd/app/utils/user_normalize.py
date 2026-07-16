@@ -72,6 +72,13 @@ def row_to_public_user(row: dict[str, Any]) -> PublicUser:
     phone_raw = row.get("phone")
     phone = None if phone_raw in (None, "") else str(phone_raw)
 
+    admin_request_raw = row.get("admin_request_status")
+    admin_request_status = (
+        admin_request_raw.strip().lower()
+        if isinstance(admin_request_raw, str) and admin_request_raw.strip().lower() in ("pending", "approved", "declined")
+        else None
+    )
+
     return PublicUser(
         id=row["id"],
         name=row["full_name"],
@@ -81,6 +88,7 @@ def row_to_public_user(row: dict[str, Any]) -> PublicUser:
         phone=phone,
         role=role,
         status=status,
+        adminRequestStatus=admin_request_status,
     )
 
 

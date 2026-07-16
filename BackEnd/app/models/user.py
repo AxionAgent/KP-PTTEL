@@ -31,6 +31,7 @@ class PublicUser(BaseModel):
     phone: Optional[str] = None
     role: Literal["superuser", "admin", "user"]
     status: Literal["pending", "approved"] = "approved"
+    adminRequestStatus: Optional[Literal["pending", "approved", "declined"]] = None
 
 
 class PendingRegisterResponse(BaseModel):

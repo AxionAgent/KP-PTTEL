@@ -1,20 +1,3 @@
-"""
-services/embedding_service.py
-------------------------------------------------------------------
-Wrapper untuk fastembed — model embedding yang jalan LOKAL di CPU
-(tidak butuh API key, tidak ada biaya per-request), dipakai untuk RAG
-di Tel AI (app/services/rag_service.py).
-
-Model di-load SEKALI (singleton) karena loading model ke memori makan
-waktu beberapa detik — jangan bikin instance baru tiap request.
-
-Kolom `embedding` di tabel `master_assets` (lihat scripts/schema.sql)
-HARUS diisi setiap kali baris dibuat/diubah — itu dilakukan otomatis
-oleh app/routers/assets.py lewat `build_search_text()` + `embed_text()`
-di bawah. Untuk baris LAMA yang sudah ada sebelum fitur ini aktif,
-jalankan `python scripts/backfill_embeddings.py` sekali saja.
-------------------------------------------------------------------
-"""
 from functools import lru_cache
 from typing import Any
 
