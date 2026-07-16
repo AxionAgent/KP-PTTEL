@@ -110,15 +110,20 @@ export function createCrudService(category, subCategory, options = {}) {
      * mengembalikan lebih dari yang diminta.
      */
     async list() {
-      const data = await apiClient.get(buildQuery());
-      if (!Array.isArray(data)) return data;
-      return data.filter((row) => {
-        const matchCategory = !category || row.category === category;
-        const matchSub = !subCategory || row.sub_category === subCategory;
-        const matchSubSub = !subSub || row.sub_sub === subSub;
-        const matchEmptySubSub = !subSubEmpty || !row.sub_sub;
-        return matchCategory && matchSub && matchSubSub && matchEmptySubSub;
-      });
+      try {
+        const data = await apiClient.get(buildQuery());
+        if (!Array.isArray(data)) return data;
+        return data.filter((row) => {
+          const matchCategory = !category || row.category === category;
+          const matchSub = !subCategory || row.sub_category === subCategory;
+          const matchSubSub = !subSub || row.sub_sub === subSub;
+          const matchEmptySubSub = !subSubEmpty || !row.sub_sub;
+          return matchCategory && matchSub && matchSubSub && matchEmptySubSub;
+        });
+      } catch (error) {
+        console.error('Gagal memuat data ' + (subCategory || category) + ':', error);
+        return [];
+      }
     },
 
     async create(payload) {
